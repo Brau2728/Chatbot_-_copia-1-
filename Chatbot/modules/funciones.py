@@ -1,54 +1,84 @@
-import csv
+from fastapi import FastAPI, HTTPException
+from fastapi.middleware.cors import CORSMiddleware
+from fastapi.responses import FileResponse
+from pydantic import BaseModel
+import os
+import sys
+
+# Importar tus módulos locales
+from modules.ia import generar_respuesta
+from modules.funciones import leer_csv
 
 # -----------------------------
-# Leer CSV
+# 1. Configuración Inicial
 # -----------------------------
-def leer_csv(nombre_archivo):
-    datos = []
-    with open(nombre_archivo, newline='', encoding='utf-8') as csvfile:
-        reader = csv.DictReader(csvfile)
-        for fila in reader:
-            datos.append(fila)
-    return datos
+app = FastAPI(title="AulaBot API", version="2.0")
+
+# Configuración CORS (Permite que tu App Flutter y Web se conecten)
+app.add_middleware(
+    CORSMiddleware,
+    allow_origins=["*"],
+    allow_credentials=True,
+    allow_methods=["*"],
+    allow_headers=["*"],
+)
 
 # -----------------------------
-# Listar carreras
+# 2. Modelos de Datos (Pydantic)
 # -----------------------------
-def listar_carreras(carreras):
-    """Devuelve una lista de nombres de carreras"""
-    return [c['nombre'] for c in carreras]
+class MensajeUsuario(BaseModel):
+    usuario_id: str
+    mensaje: str
+
+class RespuestaBot(BaseModel):
+    respuesta: str
+    estado: str = "ok"
 
 # -----------------------------
-# Materias de toda la carrera (texto plano)
+# 3. Carga de Datos Robusta
 # -----------------------------
-def materias_todas(carrera, materias):
-    materias_carrera = [m for m in materias if m['carrera'].lower() == carrera.lower()]
-    if not materias_carrera:
-        return "No se encontraron materias para esta carrera."
+BASE_DIR = os.path.dirname(os.path.abspath(__file__))
 
-    # Ordenar por semestre
-    materias_carrera.sort(key=lambda x: int(x['semestre']))
+try:
+    path_general = os.path.join(BASE_DIR, "data", "general.csv")
+    path_carreras = os.path.join(BASE_DIR, "data", "carreras.csv")
+    path_materias = os.path.join(BASE_DIR, "data", "materias.csv")
 
-    texto = ""
-    for sem in sorted(set(int(m['semestre']) for m in materias_carrera)):
-        texto += f"Semestre {sem}:\n"
-        for m in materias_carrera:
-            if int(m['semestre']) == sem:
-                texto += f"  - {m['materia']} ({m['clave']}) - {m['horas']} hrs\n"
-        texto += "\n"
-    texto += "Escribe 'menu' para regresar al inicio."
-    return texto
+    general = leer_csv(path_general)
+    carreras = leer_csv(path_carreras)
+    materias = leer_csv(path_materias)
+    print("✅ Base de datos cargada correctamente.")
+
+except Exception as e:
+    print(f"❌ Error crítico al cargar datos: {e}")
+    sys.exit(1)
 
 # -----------------------------
-# Materias por semestre (texto plano)
+# 4. Endpoints (Rutas)
 # -----------------------------
-def materias_por_semestre(carrera, semestre, materias):
-    materias_carrera = [m for m in materias if m['carrera'].lower() == carrera.lower() and int(m['semestre']) == int(semestre)]
-    if not materias_carrera:
-        return f"No se encontraron materias para el semestre {semestre}."
+@app.get("/")
+async def read_index():
+    file_path = os.path.join(BASE_DIR, "index.html")
+    if os.path.exists(file_path):
+        return FileResponse(file_path)
+    return {"mensaje": "AulaBot API activa. Usa /docs para ver la documentación."}
 
-    texto = f"Semestre {semestre}:\n"
-    for m in materias_carrera:
-        texto += f"  - {m['materia']} ({m['clave']}) - {m['horas']} hrs\n"
-    texto += "Escribe 'menu' para regresar al inicio."
-    return texto
+@app.post("/chat", response_model=RespuestaBot)
+def chat_endpoint(datos: MensajeUsuario):
+    if not datos.mensaje.strip():
+        raise HTTPException(status_code=400, detail="El mensaje no puede estar vacío")
+
+    try:
+        respuesta_texto = generar_respuesta(
+            datos.mensaje, 
+            datos.usuario_id, 
+            general, 
+            carreras, 
+            materias
+        )
+        
+        return RespuestaBot(respuesta=respuesta_texto)
+
+    except Exception as e:
+        print(f"Error interno en chat: {e}")
+        raise HTTPException(status_code=500, detail="Error interno del servidor")
